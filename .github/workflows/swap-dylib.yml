@@ -28,14 +28,15 @@ jobs:
         env:
           IPA_URL: ${{ inputs.ipa_url }}
         run: |
-          url="$(python3 -B - <<'PY'
+          # No here-document inside $( ): the bash 3.2 of macOS misreads its quotes.
+          cat > "$RUNNER_TEMP/direct-url.py" <<'PY'
           import os
           import re
           from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
           parts = urlsplit(os.environ["IPA_URL"].strip())
           drive = re.search(r"/file/d/([\w-]+)|[?&]id=([\w-]+)", parts.geturl())
           if parts.hostname == "drive.google.com" and drive:
-              # A large file's share link opens a warning page; this address gives the file itself.
+              # The share link of a large file opens a warning page; this address gives the file itself.
               query = urlencode({"id": drive.group(1) or drive.group(2), "export": "download", "confirm": "t"})
               parts = urlsplit("https://drive.usercontent.google.com/download?" + query)
           elif parts.hostname in {"dropbox.com", "www.dropbox.com"}:
@@ -43,7 +44,7 @@ jobs:
               parts = parts._replace(query=urlencode(query))
           print(urlunsplit(parts))
           PY
-          )"
+          url="$(python3 -B "$RUNNER_TEMP/direct-url.py")"
           echo "::add-mask::$url"
           mkdir -p ipa out old
           curl -fsSL --retry 5 --retry-all-errors -o ipa/base.ipa "$url"
