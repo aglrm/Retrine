@@ -1,0 +1,116 @@
+name: Swap tweak in an existing Retrine IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Link to your built Retrine IPA (Dropbox or Google Drive share link)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  THEOS: ${{ github.workspace }}/theos
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: test128
+
+      - uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
+
+      - name: Download your Retrine IPA
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
+        run: |
+          url="$(python3 -B - <<'PY'
+          import os
+          import re
+          from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+          parts = urlsplit(os.environ["IPA_URL"].strip())
+          drive = re.search(r"/file/d/([\w-]+)|[?&]id=([\w-]+)", parts.geturl())
+          if parts.hostname == "drive.google.com" and drive:
+              # A large file's share link opens a warning page; this address gives the file itself.
+              query = urlencode({"id": drive.group(1) or drive.group(2), "export": "download", "confirm": "t"})
+              parts = urlsplit("https://drive.usercontent.google.com/download?" + query)
+          elif parts.hostname in {"dropbox.com", "www.dropbox.com"}:
+              query = [(k, v) for k, v in parse_qsl(parts.query) if k != "dl"] + [("dl", "1")]
+              parts = parts._replace(query=urlencode(query))
+          print(urlunsplit(parts))
+          PY
+          )"
+          echo "::add-mask::$url"
+          mkdir -p ipa out old
+          curl -fsSL --retry 5 --retry-all-errors -o ipa/base.ipa "$url"
+          unzip -p ipa/base.ipa 'Payload/*.app/Frameworks/spotifyglass.dylib' > old/spotifyglass.dylib \
+            || { echo "::error::This is not a built Retrine IPA (no spotifyglass.dylib), or the link is not a direct download"; exit 1; }
+          if unzip -Z1 ipa/base.ipa | grep -q '/Frameworks/libsgwg.dylib$'; then
+            echo "WIREGUARD=1" >> "$GITHUB_ENV"
+          else
+            echo "WIREGUARD=0" >> "$GITHUB_ENV"
+          fi
+
+      - uses: ./.github/actions/setup-theos
+
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        if: env.WIREGUARD == '1'
+        with:
+          go-version-file: WireGuard/go.mod
+          cache-dependency-path: WireGuard/go.sum
+
+      - name: Build the tweak
+        run: |
+          python3 -B scripts/extract-flags.py ipa/base.ipa
+          env -u MAKELEVEL gmake -C tweak clean stage SG_DRIVER=0 WIREGUARD="$WIREGUARD"
+
+      - name: Put it into the IPA
+        run: |
+          new=tweak/.theos/obj/spotifyglass.dylib
+          substrate() { otool -L "$1" | awk '/CydiaSubstrate.framework\/CydiaSubstrate/ && !/:$/ {print $1; exit}'; }
+          have="$(substrate "$new")"
+          want="$(substrate old/spotifyglass.dylib)"
+          if [ -n "$have" ]; then
+            install_name_tool -change "$have" "${want:-@rpath/CydiaSubstrate.framework/CydiaSubstrate}" "$new"
+          fi
+          codesign --force --sign - --timestamp=none "$new"
+          python3 -B - <<'PY'
+          import os
+          import re
+          import zipfile
+          from pathlib import Path
+
+          replace = {"Frameworks/spotifyglass.dylib": Path("tweak/.theos/obj/spotifyglass.dylib")}
+          if os.environ["WIREGUARD"] == "1":
+              replace["Frameworks/libsgwg.dylib"] = Path("WireGuard/build/libsgwg.dylib")
+          bundle = Path("tweak/layout/Library/Application Support/Retrine.bundle")
+          for file in bundle.rglob("*"):
+              if file.is_file():
+                  replace["Retrine.bundle/" + file.relative_to(bundle).as_posix()] = file
+
+          with zipfile.ZipFile("ipa/base.ipa") as old, \
+               zipfile.ZipFile("out/retrine-test128.ipa", "w", zipfile.ZIP_DEFLATED) as new:
+              app = next(m.group(1) for n in old.namelist()
+                         if (m := re.match(r"(Payload/[^/]+\.app/)", n)))
+              replace = {app + name: path for name, path in replace.items()}
+              done = set()
+              for member in old.infolist():
+                  path = replace.get(member.filename)
+                  data = path.read_bytes() if path else old.read(member)
+                  new.writestr(member, data, compress_type=zipfile.ZIP_DEFLATED)
+                  done.add(member.filename)
+              for name, path in replace.items():
+                  if name not in done:
+                      new.write(path, name)
+          print("replaced:", len(replace), "files")
+          PY
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: retrine-test128
+          path: out/retrine-test128.ipa
+          if-no-files-found: error
