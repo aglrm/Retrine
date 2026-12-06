@@ -88,7 +88,7 @@ static const CGFloat kArtistToBar = 37, kBarToPlay = 90, kPlayToVolume = 92;
 static NSString *const kConnectSymbol = @"airplayaudio", *const kQueueSymbol = @"list.bullet";
 
 static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kRowKey;
-static char kQueueGlyphKey;
+static char kQueueGlyphKey, kModelMenuKey;
 static __weak SGRGlyphButton *sg_queueGlyph;
 static NSHashTable<SGRGlyphButton *> *sg_routeButtons;
 // The glyphs at rest are white ADDED to the backdrop in the Music app's footer (measured 0.46 over a dark blue, a dark
@@ -628,11 +628,21 @@ static void setStandInInk(SGRGlyphView *glyph, UIImage *symbol, UIColor *lit) {
     }
 }
 
+// What the footer draws before the route is asked: the player opening after a hidden route check (which clears the
+// port's symbol) drew the generic speaker for a frame (issue #131). A Bluetooth output draws its stored product, or the
+// neutral glyph while it is read for the first time.
+static BOOL bluetoothPort(NSString *port);
+static NSString *restingSymbol(void) {
+    if (!bluetoothPort(sg_portType) || !SGEnabled(SGRKeyPlayerMusicIcons)) return portSymbol(sg_portType);
+    AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    return (bluetoothPort(device.portType) ? SGRAppleKnownProductSymbol(device.UID) : nil) ?: kConnectSymbol;
+}
+
 static void drawConnect(UIImageView *drawn) {
     SGRGlyphView *glyph = shownStandIn(drawn);
     NSNumber *lit = objc_getAssociatedObject(drawn, &kConnectLitKey);
     if (!glyph || !lit) return;
-    NSString *target = (lit.boolValue ? sg_remoteSymbol : nil) ?: sg_portSymbol ?: portSymbol(sg_portType);
+    NSString *target = (lit.boolValue ? sg_remoteSymbol : nil) ?: sg_portSymbol ?: restingSymbol();
     UIImage *image = SGSymbolImage(target);
     if (!image) {
         target = kConnectSymbol;
@@ -876,7 +886,10 @@ static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, 
     NSString *name;
     *source = DirectSource;
     if (active && (name = directSymbol(controller, active))) return name;
-    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID))) { *source = BLESource; return name; }
+    if (bluetoothPort(device.portType) && (name = SGRAppleProductSymbolForUID(device.UID) ?: SGRAppleKnownProductSymbol(device.UID))) {
+        *source = BLESource;
+        return name;
+    }
     if ((name = outputDevicesSymbol(controller))) { *source = AVOutputSource; return name; }
     id system = sendTo(controller, @"systemRoute", nil);
     if (system && system != active && (name = directSymbol(controller, system))) { *source = SystemRouteSource; return name; }
@@ -896,7 +909,7 @@ static NSString *deviceSymbol(id active, AVAudioSessionPortDescription *device, 
 static NSString *quickProduct(AVAudioSessionPortDescription *device, ProductSource *source) {
     NSString *port = device.portType;
     if ([port isEqual:AVAudioSessionPortBuiltInSpeaker] || [port isEqual:AVAudioSessionPortBuiltInReceiver]) return nil;
-    NSString *name = bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) : nil;
+    NSString *name = bluetoothPort(port) ? SGRAppleProductSymbolForUID(device.UID) ?: SGRAppleKnownProductSymbol(device.UID) : nil;
     if (name) { *source = BLESource; return name; }
     name = nameSymbol(device.portName);
     if (name) *source = NameSource;
@@ -940,6 +953,21 @@ static NSString *sheetProduct(void) {
     return (sg_portSource != PortSource && sg_portSource != RouteKindSource) || carPlayPort(sg_portType) ? sg_portSymbol : nil;
 }
 
+static void requestRoute(BOOL resolveProduct);
+
+// An output read for the first time draws the neutral glyph, not the generic speaker, until the read answers or the hold
+// (SGRAppleProductHold) runs out: then the route is asked again and the speaker drawn if nothing named the device.
+static BOOL holdFirstSight(AVAudioSessionPortDescription *device) {
+    static NSUInteger scheduled;
+    NSTimeInterval hold = bluetoothPort(device.portType) ? SGRAppleProductHold(device.UID) : 0;
+    if (hold <= 0) return NO;
+    NSUInteger ticket = ++scheduled;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (ticket == scheduled) requestRoute(YES);
+    });
+    return YES;
+}
+
 static void requestRoute(BOOL resolveProduct) {
     NSUInteger generation = ++sg_routeGeneration;
     NSUInteger epoch = SGRAppleProductsEpoch();
@@ -965,9 +993,13 @@ static void requestRoute(BOOL resolveProduct) {
     ProductSource quickSource = PortSource;
     NSString *specific = resolveProduct ? quickProduct(device, &quickSource) : nil;
     if (!resolveProduct || epoch != sg_sheetSymbolEpoch || !sg_portSymbol || !currentUID ||
-        ![sg_portID isEqual:currentUID] || quickSource > sg_portSource || (sg_portSource == BLESource && quickSource != BLESource)) {
+        ![sg_portID isEqual:currentUID] || quickSource > sg_portSource ||
+        // A fresh read that names another product than the stored one replaces it (issue #131).
+        (sg_portSource == BLESource && (quickSource != BLESource || ![specific isEqual:sg_portSymbol])) ||
+        // The first sight's neutral glyph is never kept: past its hold the port's glyph replaces it.
+        [sg_portSymbol isEqual:kConnectSymbol]) {
         sg_portSource = quickSource;
-        sg_portSymbol = specific ?: portSymbol(port);
+        sg_portSymbol = specific ?: (resolveProduct && holdFirstSight(device) ? kConnectSymbol : portSymbol(port));
     }
     sg_portID = [currentUID copy];
     publishSymbol(sheetProduct(), port, epoch);
@@ -997,6 +1029,11 @@ static void requestRoute(BOOL resolveProduct) {
                 if (SGRConnectIsPlayingRemotely() || SGRRemoteConnectEntity() || generation != sg_routeGeneration ||
                     epoch != SGRAppleProductsEpoch() || (!sg_routeOwner.window && !sg_sheet)) return;
                 if (sg_portSource == RouteKindSource ? !route : (currentUID && source < sg_portSource)) return;
+                // AirPods coming back from their case: the session already plays to Bluetooth while the system still
+                // hands back the iPhone's speaker route, which drew it over the AirPods for 3.5 s on an iPhone 17 Pro
+                // until the next route notice (issue #131). The next notice asks again.
+                if (source == RouteKindSource && !split && bluetoothPort(port)) return;
+                if (source == PortSource && holdFirstSight(device)) return;
                 static NSString *logged;
                 if (![logged isEqual:line]) SGLog(@"redesign player: route %@", logged = line);
                 sg_portSymbol = [name copy];
@@ -1216,7 +1253,68 @@ void SGRPlayerCoverConnect(UIView *arranged, UIView *glyph) {
 // player opens), and its device name hidden. The name is a MarqueeLabel on the phone's speaker and a plain Encore label
 // on AirPods; Connect holds nothing else that draws text. With no glyph yet the caller leaves Connect where Spotify put
 // it, and `host` looks again on the next turn of the run loop.
+// Bluetooth headphones iOS does not identify to apps: AirPods 2 and older answer no Bluetooth LE read, and a renamed
+// pair's name says nothing either (no other source names the model to a third-party app on iOS 27.2.1, checked on
+// device). Held, the output button lists the models; the one the person picks is kept by the output's UID like a read
+// one. The list shows only when no source found the device: a fresh read, the system's route, the name or the route's
+// kind flags each draw their own glyph and are never second-guessed. Its glyph is then the port's, or a stored product
+// (one named before, so it can be changed).
+static const struct { NSUInteger product; const char *name; } kModelChoices[] = {
+    {0x2002, "AirPods"}, {0x200F, "AirPods 2"}, {0x2013, "AirPods 3"}, {0x2019, "AirPods 4"},
+    {0x200E, "AirPods Pro"}, {0x2014, "AirPods Pro 2"}, {0x2027, "AirPods Pro 3"}, {0x200A, "AirPods Max"},
+    {0x200B, "Powerbeats Pro"}, {0x2012, "Beats Fit Pro"}, {0x2011, "Beats Studio Buds"},
+};
+
+static UIMenu *modelMenu(void) {
+    if (!SGEnabled(SGRKeyPlayerMusicIcons) || SGRConnectIsPlayingRemotely() || SGRRemoteConnectEntity()) return nil;
+    AVAudioSessionPortDescription *device = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    NSString *uid = [device.UID copy];
+    if (!bluetoothPort(device.portType) || !uid.length || SGRAppleProductSymbolForUID(uid) || ![sg_portID isEqual:uid] ||
+        (sg_portSource != PortSource && !(sg_portSource == BLESource && SGRAppleKnownProduct(uid)))) return nil;
+    NSNumber *chosen = SGRAppleKnownProduct(uid);
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof kModelChoices / sizeof *kModelChoices; i++) {
+        NSUInteger product = kModelChoices[i].product;
+        NSString *symbol = SGRPlayerBluetoothProductSymbol(product);
+        if (!symbol) continue;
+        UIAction *action = [UIAction actionWithTitle:@(kModelChoices[i].name) image:SGSymbolImage(symbol) identifier:nil
+                                             handler:^(__kindof UIAction *a) { SGRAppleProductChoose(uid, @(product)); }];
+        if (chosen.unsignedIntegerValue == product) action.state = UIMenuElementStateOn;
+        [items addObject:action];
+    }
+    if (chosen) {
+        UIAction *forget = [UIAction actionWithTitle:SGL(@"settings.player.model.forget", @"Don't Specify")
+                                               image:SGSymbolImage(@"arrow.uturn.backward") identifier:nil
+                                             handler:^(__kindof UIAction *a) { SGRAppleProductChoose(uid, nil); }];
+        [items addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[forget]]];
+    }
+    NSString *title = [NSString stringWithFormat:SGL(@"settings.player.model.title", @"Model of %@"), device.portName ?: @""];
+    return [UIMenu menuWithTitle:title children:items];
+}
+
+@interface SGRModelMenu : NSObject <UIContextMenuInteractionDelegate>
+@end
+
+@implementation SGRModelMenu
+- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+                         configurationForMenuAtLocation:(CGPoint)location {
+    UIMenu *menu = modelMenu();
+    if (!menu) return nil;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
+        actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) { return menu; }];
+}
+@end
+
+static void attachModelMenu(UIView *connect) {
+    if (!connect || objc_getAssociatedObject(connect, &kModelMenuKey)) return;
+    SGRModelMenu *menu = [SGRModelMenu new];
+    // The interaction holds its delegate weakly.
+    objc_setAssociatedObject(connect, &kModelMenuKey, menu, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [connect addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:menu]];
+}
+
 UIView *SGRPlayerConnectGlyphIn(UIView *host, UIView *connect) {
+    attachModelMenu(connect);
     [connect layoutIfNeeded];
     UIView *glyph = connectGlyphIn(connect);
     static NSUInteger lookedAgain;   // a Connect with no glyph at all is left alone after this many
