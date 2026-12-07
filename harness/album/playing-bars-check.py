@@ -38,10 +38,14 @@ def main():
             run("xcrun", "simctl", "bootstatus", device, "-b")
             for page in ("playlist", "artist", "album"):
                 run("xcrun", "simctl", "install", device, Path(workspace) / page / f"{page.title()}Harness.app")
+                if page != "artist":
+                    run("python3", "harness/sim-launch.py", "--timeout", "60", device,
+                        f"com.vojta.{page}harness", "verify-ink")
                 cases = [()] if page != "album" else [
                     ("ordinal-layout",), ("ordinal-layout", "rtl"),
                     ("ordinal-layout", "-spotifyglass.redesign.album.trackNumbers", "YES"),
-                    ("ordinal-layout", "cold-ordinal", "-spotifyglass.redesign.album.trackNumbers", "YES"),
+                    ("ordinal-layout", "cold-ordinal", "-spotifyglass.redesign.album.trackNumbers", "YES",
+                     "-spotifyglass.redesign.album.hide.trackArtists", "NO", "-spotifyglass.redesign.album.playCounts.place", "0"),
                     ("ordinal-layout", "duplicate-uri", "-spotifyglass.redesign.album.trackNumbers", "YES"),
                     ("ordinal-layout", "two-digits", "rtl", "-spotifyglass.redesign.album.trackNumbers", "YES",
                      "ordinal-count", "-spotifyglass.redesign.album.playCounts.place", "1")]

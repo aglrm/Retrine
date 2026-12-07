@@ -32,6 +32,12 @@
 }
 @end
 
+static UILabel *ordinalIn(UIView *row) {
+    for (UIView *v in row.subviews)
+        if ([v isKindOfClass:NSClassFromString(@"SGROrdinal")]) return (UILabel *)v;
+    return nil;
+}
+
 // Download and ⋯ as one glass capsule: adjacent, level, one 88x44 shape (radius 22) under both, carried by
 // download, ⋯ drawing none, its trailing edge 16pt in from the page's.
 // The button's glass, first in its subviews; nil when it has never made one (its glyph is first then).
@@ -300,6 +306,9 @@ static void verifyAlbumActions(UIView *root) {
 @interface MockCondensedButton : UIControl @end
 @implementation MockCondensedButton @end
 
+@interface _TtC12Element_List21SupplementaryItemView : UICollectionReusableView @end
+@implementation _TtC12Element_List21SupplementaryItemView @end
+
 @interface MockEncoreButton : UIControl @end
 @implementation MockEncoreButton @end
 
@@ -334,6 +343,7 @@ static UIView *byIdentifier(UIView *root, NSString *identifier) {
 }
 
 #import "loaded-credit-check.h"
+#import "playing-ink-check.h"
 
 static UIImage *artwork(void) {
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(300, 300)];
@@ -478,6 +488,11 @@ static NSString *trailingLabel(UIView *root) {
 
 #pragma mark - the page
 
+@interface EntityPageController : UIViewController
+@property (nonatomic, strong) NSURL *spt_pageURI;
+@end
+@implementation EntityPageController @end
+
 @interface SGRHarnessDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) SGRMetaSource *meta;
@@ -517,7 +532,8 @@ static NSString *trailingLabel(UIView *root) {
     CGFloat fixtureWidth = [NSUserDefaults.standardUserDefaults doubleForKey:@"header-width"];
     if (fixtureWidth > 0) W = fixtureWidth;
 
-    UIViewController *root = [UIViewController new];
+    EntityPageController *root = [EntityPageController new];
+    root.spt_pageURI = [NSURL URLWithString:@"spotify:album:3OxfaVgvTxUTy7276t7SPU"];
     root.view.backgroundColor = [UIColor colorWithWhite:0.07 alpha:1];
     self.window.rootViewController = root;
 
@@ -681,6 +697,8 @@ static NSString *trailingLabel(UIView *root) {
         UIView *row = box(content, rowClass, content.bounds, @"Components.UI.RetrievalRowElementUI");
         row.backgroundColor = [UIColor colorWithWhite:0.07 alpha:1];
         UILabel *constrainedTitle = label(row, CGRectMake(16, 8, W - 90, 18), track[0], 13, UIColor.whiteColor, @"EncoreConsumerMobile.View.Granular.Title");
+        if (!trackCells.count && [NSProcessInfo.processInfo.arguments containsObject:@"verify-ink"])
+            verifyPageInk(cell, row, constrainedTitle);
         if (barsCase && trackCells.count == 2) {
             row.accessibilityIdentifier = @"Components.UI.RetrievalRowElementUI_Loaded";
             constrainedTitle.alpha = .5625;
@@ -730,28 +748,52 @@ static NSString *trailingLabel(UIView *root) {
             [cell setNeedsLayout]; [cell layoutIfNeeded];
             CGRect baseline = title.bounds;
             CGPoint center = title.center;
-            UILabel *number = nil;
-            for (UIView *v in row.subviews)
-                if ([v isKindOfClass:UILabel.class] && [((UILabel *)v).text integerValue] > 0) number = (id)v;
-            HARNESS_CHECK(!barsIn(cell) && paint.alpha == .625 && (resolved ? number.alpha == .5625 : !number));
-            if (coldOrdinal) {
-                HARNESS_CHECK(number && ((BarsFixtureStatefulAnimationView *)paint).alphaWrites == 0);
+            HARNESS_CHECK(!ordinalIn(row) && !barsIn(cell) && paint.alpha == .625);
+            if (resolved) {
+                wrapper.hidden = YES;
+                [cell layoutIfNeeded];
+                UILabel *number = ordinalIn(row);
+                HARNESS_CHECK(number.text.length && [number.textColor isEqual:SGRSecondary()] && number.alpha == .5625);
+                CGRect drawn = [title convertRect:title.bounds toView:row];
+                CGFloat gap = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ?
+                    CGRectGetMinX(number.frame) - CGRectGetMaxX(drawn) : CGRectGetMinX(drawn) - CGRectGetMaxX(number.frame);
+                HARNESS_CHECK(fabs(gap - 6) < .1);
                 ColdOrdinalWitness *witness = [ColdOrdinalWitness new];
                 [number addObserver:witness forKeyPath:@"alpha" options:0 context:NULL];
                 [cell setNeedsLayout]; [cell layoutIfNeeded];
                 [number removeObserver:witness forKeyPath:@"alpha"];
                 HARNESS_CHECK(witness.writes == 0);
-                HARNESS_CHECK(number.alpha == .5625 && ((BarsFixtureStatefulAnimationView *)paint).alphaWrites == 0);
+                HARNESS_CHECK(number.alpha == .5625);
                 title.alpha = 1;
                 [cell setNeedsLayout]; [cell layoutIfNeeded];
                 HARNESS_CHECK(number.alpha == 1);
                 title.alpha = 0.9995;
                 [cell setNeedsLayout]; [cell layoutIfNeeded];
                 HARNESS_CHECK(number.alpha == title.alpha);
+                wrapper.hidden = NO;
+                [cell layoutIfNeeded];
+                [title.superview setNeedsLayout]; [title.superview layoutIfNeeded];
+                HARNESS_CHECK(!ordinalIn(row) && CGRectEqualToRect(baseline, title.bounds) && CGPointEqualToPoint(center, title.center));
             }
-            CGFloat ordinalAlpha = number.alpha;
+            if (coldOrdinal) {
+                HARNESS_CHECK(CGRectEqualToRect(title.frame, title.superview.bounds) && ((BarsFixtureStatefulAnimationView *)paint).alphaWrites == 0);
+                NSLayoutConstraint *trailing = nil;
+                for (NSLayoutConstraint *edge in title.superview.constraints)
+                    if (edge.firstItem == title && edge.firstAttribute == NSLayoutAttributeTrailing) trailing = edge;
+                HARNESS_CHECK(trailing);
+                trailing.constant = 19 - CGRectGetWidth(title.superview.bounds);
+                [title.superview layoutIfNeeded];
+                CGRect narrow = title.frame;
+                HARNESS_CHECK(CGRectGetWidth(narrow) == 19);
+                barsToggle(YES);
+                HARNESS_CHECK(!barsIn(cell) && !ordinalIn(row) && CGRectEqualToRect(title.frame, narrow));
+                HARNESS_CHECK(paint.alpha == .625 && ((BarsFixtureStatefulAnimationView *)paint).alphaWrites == 0);
+                trailing.constant = 0;
+                [title.superview layoutIfNeeded];
+            }
             barsToggle(YES);
             SGRPlayingBarsView *bars = barsIn(cell);
+            UILabel *number = ordinalIn(row);
             HARNESS_CHECK(bars && bars.backgroundColor.CGColor && CGColorGetAlpha(bars.backgroundColor.CGColor) == 0);
             HARNESS_CHECK(paint.alpha == 0 && (!resolved || number.alpha == 0));
             HARNESS_CHECK(CGColorEqualToColor(bars.layer.sublayers.firstObject.backgroundColor, SGRAccent().CGColor));
@@ -762,7 +804,7 @@ static NSString *trailingLabel(UIView *root) {
             HARNESS_CHECK(fabs(gap - 6) < .1 && CGRectGetWidth(bars.frame) >= 14);
             checkAccentDelivery(bars, YES, ^{
                 barsToggle(NO);
-                HARNESS_CHECK(!barsIn(cell) && paint.alpha == .625 && (!resolved || number.alpha == ordinalAlpha));
+                HARNESS_CHECK(!barsIn(cell) && paint.alpha == .625 && !ordinalIn(row));
                 HARNESS_CHECK(CGRectEqualToRect(baseline,title.bounds) && CGPointEqualToPoint(center,title.center));
                 barsToggle(YES);
                 wrapper.alpha = 0;
@@ -771,8 +813,39 @@ static NSString *trailingLabel(UIView *root) {
                 [cell prepareForReuse];
                 HARNESS_CHECK(!barsIn(cell) && paint.alpha == .625 && !number.superview);
                 barsToggle(NO);
-                NSLog(@"[harness] PASS album playing bars");
-                exit(0);
+                void (^finish)(void) = ^{ NSLog(@"[harness] PASS album playing bars"); exit(0); };
+                if (coldOrdinal) {
+                    UICollectionViewCell *next = trackCells[1];
+                    UIView *nextRow = byIdentifier(next, @"Components.UI.RetrievalRowElementUI");
+                    UILabel *nextTitle = (id)byIdentifier(nextRow, @"EncoreConsumerMobile.View.Granular.Title-internal");
+                    HARNESS_CHECK(ordinalIn(nextRow));
+                    UIView *inserted = barsSignal(nextRow, YES);
+                    SGRFixturePlayingTrack(@"spotify:track:000000000000000000000x");
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [next layoutIfNeeded];
+                        HARNESS_CHECK(!ordinalIn(nextRow) && CGRectEqualToRect(nextTitle.frame, nextTitle.superview.bounds));
+                        HARNESS_CHECK(((BarsFixtureStatefulAnimationView *)inserted.subviews.firstObject).alphaWrites == 0);
+                        [inserted removeFromSuperview];
+                        UIView *nested = box(nextRow, UIView.class, nextRow.bounds, nil);
+                        SGRFixturePlayingTrack(@"spotify:track:5673WA8EEUSPx1ir26lhGW");
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [next layoutIfNeeded];
+                            for (UIView *host in @[nextRow, nested]) {
+                                HARNESS_CHECK(ordinalIn(nextRow) && !byIdentifier(nextRow, @"Components.UI.PlayIndicator"));
+                                CGRect inset = nextTitle.frame;
+                                UIView *late = barsSignal(host, YES);
+                                [next layoutIfNeeded];
+                                HARNESS_CHECK(!ordinalIn(nextRow) && CGRectEqualToRect(nextTitle.frame, nextTitle.superview.bounds));
+                                BarsFixtureStatefulAnimationView *paint = (id)late.subviews.firstObject;
+                                HARNESS_CHECK(paint.alpha == .625 && paint.alphaWrites == 0);
+                                [late removeFromSuperview];
+                                [next layoutIfNeeded];
+                                HARNESS_CHECK(ordinalIn(nextRow) && CGRectEqualToRect(nextTitle.frame, inset));
+                            }
+                            finish();
+                        });
+                    });
+                } else finish();
             });
         };
         if (numbers) {
@@ -897,6 +970,90 @@ static NSString *trailingLabel(UIView *root) {
         layoutWhen(@"loaded credit cell mounted", ^BOOL { return trackCells[1].window != nil; }, ^{
             verifyLoadedCredit(trackCells[1]);
         });
+
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"verify-show"]) layoutWhen(@"album controls mounted", ^BOOL {
+        return trailingButton(page).window != nil;
+    }, ^{
+        UIStackView *row = (id)self->_actionRow;
+        UIView *pinned = byIdentifier(page, @"Retrine.Album.Download");
+        UIControl *gear = (id)box(row, UIControl.class, CGRectMake(0,0,44,44), @"SettingsButton");
+        gear.accessibilityLabel = @"설정";
+        __block BOOL opened = NO;
+        [gear addAction:[UIAction actionWithHandler:^(UIAction *action) { opened = YES; }] forControlEvents:UIControlEventTouchUpInside];
+        UIButton *bell = (id)box(row, UIButton.class, gear.frame, @"Components.UI.NotificationButton");
+        UIImage *normalArt = [UIImage systemImageNamed:@"waveform"], *selectedArt = [UIImage systemImageNamed:@"speaker.wave.3.fill"];
+        [bell setImage:normalArt forState:UIControlStateNormal];
+        [bell setImage:selectedArt forState:UIControlStateSelected];
+        bell.accessibilityLabel = @"새 에피소드";
+        bell.accessibilityValue = @"꺼짐";
+        __weak UIControl *weakBell = bell;
+        [bell addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            weakBell.selected = !weakBell.selected;
+            weakBell.accessibilityValue = weakBell.selected ? @"켜짐" : @"꺼짐";
+        }] forControlEvents:UIControlEventTouchUpInside];
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        SGRHeaderInfo *info = (id)trailingButton(page).superview;
+        UIControl *leading = [info valueForKey:@"shuffle"], *capsule = [info valueForKey:@"play"], *trailing = trailingButton(page);
+        HARNESS_CHECK(![leading.accessibilityLabel isEqual:@"설정"] && !capsule.hidden);
+        root.spt_pageURI = [NSURL URLWithString:@"spotify:show:0sf12qNH5qcw8qpgymFOqD"];
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        HARNESS_CHECK(pinned.window && !pinned.hidden);
+        HARNESS_CHECK([leading.accessibilityLabel isEqual:@"설정"] && capsule.hidden && !trailing.hidden);
+        [leading sendActionsForControlEvents:UIControlEventTouchUpInside];
+        HARNESS_CHECK(opened && [trailing.accessibilityValue isEqual:@"꺼짐"]);
+        UIControl *follow = (id)box(row, UIControl.class, gear.frame, @"Curation.FollowButtonElementKit.FollowButton");
+        follow.accessibilityLabel = @"팔로우";
+        __weak UIControl *weakFollow = follow;
+        [follow addAction:[UIAction actionWithHandler:^(UIAction *action) { weakFollow.accessibilityLabel = @"팔로잉"; }] forControlEvents:UIControlEventTouchUpInside];
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        HARNESS_CHECK(!capsule.hidden && [capsule.accessibilityLabel isEqual:@"팔로우"]);
+        [capsule sendActionsForControlEvents:UIControlEventTouchUpInside];
+        HARNESS_CHECK([capsule.accessibilityLabel isEqual:@"팔로잉"]);
+        UIImageView *icon = (id)checkFind(trailing, ^BOOL(UIView *v) {
+            return [v isKindOfClass:UIImageView.class] && [((UIImageView *)v).image isEqual:normalArt];
+        });
+        HARNESS_CHECK(icon);
+        [trailing sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        HARNESS_CHECK([trailing.accessibilityValue isEqual:@"켜짐"] && (trailing.accessibilityTraits & UIAccessibilityTraitSelected));
+        HARNESS_CHECK([icon.image isEqual:selectedArt]);
+        [bell setImage:nil forState:UIControlStateNormal];
+        [bell setImage:nil forState:UIControlStateSelected];
+        HARNESS_CHECK(!bell.currentImage);
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        HARNESS_CHECK([icon.image isEqual:[UIImage systemImageNamed:@"bell.fill"]]);
+        [trailing sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        HARNESS_CHECK([icon.image isEqual:[UIImage systemImageNamed:@"bell"]]);
+        root.spt_pageURI = [NSURL URLWithString:@"spotify:album:3OxfaVgvTxUTy7276t7SPU"];
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        HARNESS_CHECK(!capsule.hidden && ![capsule.accessibilityLabel isEqual:@"팔로잉"]);
+        HARNESS_CHECK(![leading.accessibilityLabel isEqual:@"설정"] && ![trailing.accessibilityLabel isEqual:@"새 에피소드"]);
+        HARNESS_CHECK(!trailing.accessibilityValue && !(trailing.accessibilityTraits & UIAccessibilityTraitSelected));
+        UIView *supp = box(page, _TtC12Element_List21SupplementaryItemView.class, CGRectMake(0,0,150,40), nil);
+        UIView *heading = box(supp, UIView.class, CGRectZero, @"Components.UI.SortAndFilterHeading");
+        [supp setNeedsLayout]; [supp layoutIfNeeded];
+        heading.frame = supp.bounds;
+        SGRAlbumSetCoverColor(page, UIColor.redColor);
+        CheckPixel red = checkPixel(checkRender(heading), CGPointMake(12,12));
+        HARNESS_CHECK(red.r > .9 && red.g < .1 && red.a > .99);
+        SGRArtworkField *unrelated = [SGRArtworkField new];
+        unrelated.overrideColor = UIColor.greenColor;
+        red = checkPixel(checkRender(heading), CGPointMake(12,12));
+        HARNESS_CHECK(red.r > .9 && red.g < .1);
+        SGRAlbumSetCoverColor(page, UIColor.blueColor);
+        CheckPixel blue = checkPixel(checkRender(heading), CGPointMake(12,12));
+        HARNESS_CHECK(blue.b > .9 && blue.r < .1 && blue.a > .99);
+        UIView *insetPage = box(root.view, UIView.class, CGRectMake(0,H/2,W,H/2), nil);
+        static char cornerKey;
+        UIView *corner = SGRPinnedMore(insetPage, &cornerKey, follow);
+        HARNESS_CHECK(CGRectContainsRect(insetPage.bounds, corner.frame));
+        insetPage.frame = root.view.bounds;
+        SGRPinnedMore(insetPage, &cornerKey, follow);
+        HARNESS_CHECK(corner.frame.origin.y == root.view.window.safeAreaInsets.top);
+        NSLog(@"[harness] PASS show controls, pinned filter and inset page");
+        exit(0);
+    });
 
     // `verify-badge`: a row that draws its explicit badge again after the title keeps that picture while the
     // source badge looks the same, and draws it anew for a size, appearance or badge change and after reuse; reused
