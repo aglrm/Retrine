@@ -43,7 +43,11 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      run: brew install make dpkg ldid ccache ${{ inputs.brew }}
+      run: |
+        brew install make dpkg ldid ${{ inputs.brew }}
+        # ccache is left out of this fork: on this runner Homebrew has no ready-made package for it and
+        # builds it, with llvm, rust and ruby, from source for an hour or more. It only speeds up
+        # recompiles, and the steps below use it only when it is installed.
 
     # Theos takes its compiler from TARGET_CC/TARGET_CXX when they are set. Its modules flags need
     # ccache's depend mode. The dSYM Theos makes after linking is never shipped, so it is skipped.
@@ -59,8 +63,10 @@ runs:
           echo "CCACHE_DEPEND=1"
           echo "CCACHE_SLOPPINESS=modules,include_file_mtime,include_file_ctime,time_macros"
           echo "CCACHE_MAXSIZE=1G"
-          echo "TARGET_CC=ccache $(xcrun -sdk iphoneos -f clang)"
-          echo "TARGET_CXX=ccache $(xcrun -sdk iphoneos -f clang++)"
+          if command -v ccache >/dev/null; then
+            echo "TARGET_CC=ccache $(xcrun -sdk iphoneos -f clang)"
+            echo "TARGET_CXX=ccache $(xcrun -sdk iphoneos -f clang++)"
+          fi
           echo "MAKEFLAGS=-- TARGET_DSYMUTIL="
         } >> "$GITHUB_ENV"
-        CCACHE_DIR="$RUNNER_TEMP/ccache" ccache --zero-stats
+        if command -v ccache >/dev/null; then CCACHE_DIR="$RUNNER_TEMP/ccache" ccache --zero-stats; fi
