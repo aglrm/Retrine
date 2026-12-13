@@ -317,7 +317,7 @@ jobs:
               print(f"{ipa}: no app extensions")
           PY
 
-      - run: ccache --show-stats
+      - run: command -v ccache >/dev/null && ccache --show-stats || true
 
       # The artifact service is sometimes out of reach for a moment (run 35: "Failed to CreateArtifact: Unable to
       # make request: ENOTFOUND" after a good build), so a failed upload is tried once more instead of losing the IPA.
